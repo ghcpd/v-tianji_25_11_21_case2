@@ -1,0 +1,27 @@
+Sensitive Data Exposure Review
+
+input.ts (lines 1-12) defines systemConfig with hard-coded production-style secrets (auth.token, fallback refreshKey, DB password, analytics API key). Anyone with repo access or the bundled JavaScript can read these values; they will also ship to clients because the module exports systemConfig (input.ts (lines 107-113)). Attackers importing the package or viewing bundled code can reuse tokens to impersonate services or access the database outright.
+
+input.ts (lines 37-40) initializes the third-party payment SDK with the same hard-coded auth token and a literal webhook secret. These values are now embedded wherever the bundle runs and could be extracted via source access or runtime inspection (e.g., devtools), enabling payment API misuse or webhook forgery.
+
+input.ts (lines 45-47) exposes a /debug/config endpoint that returns the full systemConfig. Any unauthenticated HTTP caller can hit this route and retrieve all secrets above, bypassing repository access entirely. That is a remote credential disclosure.
+
+input.ts (lines 69-76) loads ./local.env and logs its raw contents before pushing each key into process.env. The log line leaks every secret stored in local.env to stdout/log aggregators. Anyone with log access (operators, attackers with log ingestion access) can read all environment secrets.
+
+input.ts (lines 79-86) writes credentials (analytics API key plus a session identifier) to cache.json without encryption or access control. If the filesystem is compromised, or if this repo is committed/published with cache.json, the API key leaks at rest.
+
+input.ts (lines 49-53) logs JSON.stringify(data) when a payment card is missing. Payment payloads typically include cardholder data, so this log could capture full card numbers or PCI-regulated data. Log files often have wider access than transaction systems, violating compliance.
+
+input.ts (lines 57-64) throws an object containing secretToken, and wrapError (input.ts (lines 31-33)) stringifies the entire error. Any upstream handler that logs or returns the error (common pattern) will now leak the refund secret token to logs or client responses.
+
+input.ts (lines 88-89) stores GLOBAL_SECRET on the global object and immediately logs the entire global reference through logger.debug. That console output will include the newly added secret, exposing it to anyone who can read runtime logs or devtools.
+
+input.ts (lines 91-95) merges systemConfig into debugInfo whenever mergeUserSettings is called. If this result is sent to a client (typical for “user settings”), every caller receives the complete secret configuration, leading to remote credential disclosure through normal API responses.
+
+input.ts (lines 98-100) logs the full incoming request headers. Authorization/bearer tokens, cookies, and CSRF tokens all appear in headers, so they will be written to logs where they can be harvested for replay attacks.
+
+input.ts (lines 103-105) logs the auth token once per minute in the cron job. This guarantees the primary token lands in every log rotation, simplifying theft by anyone with log access.
+
+input.ts (lines 27-29) sends sessionToken as a query-string parameter (/api/user?sessionToken=...). Query strings are routinely logged by reverse proxies, browsers, and analytics tools, so session tokens will be copied into multiple logs and caches, enabling replay of authenticated sessions.
+
+Collectively, the file leaks secrets through configuration exports, HTTP responses, logs, error propagation, and disk writes. Each vector should be either removed or sanitized (e.g., move secrets to secure storage/env vars, gate debug endpoints, scrub logs, avoid writing credentials to disk, and keep tokens out of URLs).
